@@ -358,6 +358,42 @@ function bnwp_has_english($post_id) {
     return false;
 }
 
+/**
+ * A blog post with no English half. Its /en/ URL shows the very same text as
+ * the Bengali one, so for search engines it is one page, not a translation:
+ * no hreflang pair, a canonical pointing at the Bengali URL, and no entry in
+ * the English sitemap. Posts only — projects and profiles carry their English
+ * in other fields (lead, bio), which bnwp_has_english() does not look at.
+ */
+function bnwp_is_untranslated_post($post_id = null) {
+    $post_id = $post_id ? $post_id : get_queried_object_id();
+    return $post_id && get_post_type($post_id) === 'post' && !bnwp_has_english($post_id);
+}
+
+/** 'bn' or 'en', by which script most of the letters in a text are written in. */
+function bnwp_text_lang($text, $fallback = 'bn') {
+    $text  = wp_strip_all_tags((string) $text);
+    $bn    = preg_match_all('/[\x{0980}-\x{09FF}]/u', $text);
+    $latin = preg_match_all('/[A-Za-z]/', $text);
+    if (!$bn && !$latin) {
+        return $fallback;
+    }
+    return $bn >= $latin ? 'bn' : 'en';
+}
+
+/**
+ * The language a post's text is actually in. The English half when that is
+ * what is shown; otherwise the main body, which is usually Bengali but not
+ * always — some reports were written in English straight into it.
+ */
+function bnwp_post_lang($post_id = null) {
+    $post_id = $post_id ? $post_id : get_the_ID();
+    if (bnwp_is_en() && bnwp_has_english($post_id)) {
+        return 'en';
+    }
+    return bnwp_text_lang(get_post_field('post_content', $post_id), bnwp_html_lang());
+}
+
 function bnwp_filter_title($title, $post_id = null) {
     if (!bnwp_is_en() || is_admin() || !$post_id) {
         return $title;
@@ -691,12 +727,14 @@ function bnwp_image($url, $args = array()) {
     $src = bnwp_img_url($url, $a['w'], $a['fallback']);
 
     // 1x / 2x for Commons-hosted files, both snapped to a servable width.
+    // Each is served from this site once a local copy exists (section 3a).
     $srcset = '';
     if (strpos($src, 'upload.wikimedia.org') !== false) {
         $x2 = bnwp_encode_url(bnwp_commons_thumb(bnwp_commons_url($url), bnwp_commons_width($a['w']) * 2));
         if ($x2 !== $src) {
-            $srcset = esc_url($src) . ' 1x, ' . esc_url($x2) . ' 2x';
+            $srcset = esc_url(bnwp_commons_local($src)) . ' 1x, ' . esc_url(bnwp_commons_local($x2)) . ' 2x';
         }
+        $src = bnwp_commons_local($src);
     }
 
     // External files can vanish — one of the team photos was deleted from
@@ -722,6 +760,247 @@ function bnwp_image($url, $args = array()) {
         esc_attr($a['fit']),
         $onerror
     );
+}
+
+
+/* -------------------------------------------------------------------------
+ * 3a. Local copies of Commons images
+ *
+ * Every logo and team photo was hotlinked from upload.wikimedia.org — about
+ * 34 on the home page alone. Wikimedia rate-limits hotlinking, and answered
+ * PageSpeed with 429 Too Many Requests, so visitors got broken images too.
+ *
+ * Each Commons thumbnail is now copied once into uploads/bnwp-commons/ and
+ * served from there. Nothing is fetched while a page renders: a URL with no
+ * local copy yet is served from Commons exactly as before and queued, and a
+ * wp-cron job copies the queue a few files at a time, stopping for a while
+ * whenever Commons answers 429. When the queue is empty it purges LiteSpeed
+ * once, so cached pages pick up the local URLs.
+ *
+ * A copy carries the same licence as the file on Commons; the credits on the
+ * page do not change. SVG is never stored — an SVG served from this domain
+ * could run script — but Commons renders SVGs to PNG thumbnails, and those are.
+ * A file deleted or renamed on Commons keeps working from its copy.
+ *
+ * `wp bnwp commons` copies everything queued in one go, for after a purge.
+ * Return false from the `bnwp_commons_cache` filter to switch it all off.
+ * ---------------------------------------------------------------------- */
+
+function bnwp_commons_cache_dir() {
+    $up = wp_upload_dir(null, false);
+    return array(
+        'dir' => trailingslashit($up['basedir']) . 'bnwp-commons',
+        'url' => trailingslashit($up['baseurl']) . 'bnwp-commons',
+    );
+}
+
+/**
+ * The local file name for a Commons URL: a hash of the decoded URL, so
+ * "(cropped)" and "%28cropped%29" are one file, plus the image's extension.
+ * Empty for anything that is not a raster image.
+ */
+function bnwp_commons_cache_name($url) {
+    $key  = rawurldecode(set_url_scheme((string) $url, 'https'));
+    $path = (string) wp_parse_url($key, PHP_URL_PATH);
+    $ext  = strtolower(pathinfo($path, PATHINFO_EXTENSION));
+    if (!in_array($ext, array('jpg', 'jpeg', 'png', 'gif', 'webp'), true)) {
+        return '';
+    }
+    return md5($key) . '.' . $ext;
+}
+
+/**
+ * This site's copy of a Commons image when there is one; otherwise the
+ * Commons URL itself, queued to be copied. Other URLs come back untouched.
+ */
+function bnwp_commons_local($url) {
+    if (!is_string($url) || strpos($url, '//upload.wikimedia.org/') === false
+        || !apply_filters('bnwp_commons_cache', true)) {
+        return $url;
+    }
+    $name = bnwp_commons_cache_name($url);
+    if ($name === '') {
+        return $url;
+    }
+    $cache = bnwp_commons_cache_dir();
+    if (is_file($cache['dir'] . '/' . $name)) {
+        return $cache['url'] . '/' . $name;
+    }
+
+    // Collected per request and written once, at shutdown.
+    $GLOBALS['bnwp_commons_pending'][$name] = $url;
+    if (!has_action('shutdown', 'bnwp_commons_save_queue')) {
+        add_action('shutdown', 'bnwp_commons_save_queue');
+    }
+    return $url;
+}
+
+/** Add this request's uncopied images to the queue, and wake the copier. */
+function bnwp_commons_save_queue() {
+    $pending = isset($GLOBALS['bnwp_commons_pending']) ? (array) $GLOBALS['bnwp_commons_pending'] : array();
+    if (!$pending) {
+        return;
+    }
+    $queue  = (array) get_option('bnwp_commons_queue', array());
+    $failed = (array) get_option('bnwp_commons_failed', array());
+    $added  = false;
+
+    foreach ($pending as $name => $url) {
+        if (isset($queue[$name]) || count($queue) >= 500) {
+            continue;
+        }
+        // A file that failed (gone, not an image) is not retried for a day.
+        if (isset($failed[$name]) && $failed[$name] > time() - DAY_IN_SECONDS) {
+            continue;
+        }
+        $queue[$name] = $url;
+        $added        = true;
+    }
+    if (!$added) {
+        return;
+    }
+    update_option('bnwp_commons_queue', $queue, false);
+    if (!wp_next_scheduled('bnwp_commons_fetch')) {
+        wp_schedule_single_event(time() + 30, 'bnwp_commons_fetch');
+    }
+}
+
+/**
+ * Copy up to $limit queued images (0 = all). Returns how many were saved.
+ *
+ * Wikimedia asks automated clients for a User-Agent that says who they are
+ * and how to reach them; this one names the theme and the site.
+ */
+function bnwp_commons_fetch($limit = 10) {
+    $queue = (array) get_option('bnwp_commons_queue', array());
+    if (!$queue) {
+        return 0;
+    }
+    $cache = bnwp_commons_cache_dir();
+    if (!wp_mkdir_p($cache['dir'])) {
+        return 0;
+    }
+
+    $failed = (array) get_option('bnwp_commons_failed', array());
+    $agent  = sprintf(
+        'BanglaWikiConnectTheme/%s (%s) WordPress/%s',
+        wp_get_theme(get_template())->get('Version'),
+        home_url('/'),
+        get_bloginfo('version')
+    );
+    $max   = 6 * MB_IN_BYTES;
+    $tried = 0;
+    $saved = 0;
+    $wait  = 0;
+
+    foreach ($queue as $name => $url) {
+        if ($limit && $tried >= $limit) {
+            break;
+        }
+        $tried++;
+
+        $response = wp_remote_get($url, array(
+            'timeout'             => 20,
+            'redirection'         => 2,
+            'user-agent'          => $agent,
+            'limit_response_size' => $max,
+        ));
+        $code = is_wp_error($response) ? 0 : (int) wp_remote_retrieve_response_code($response);
+
+        // Rate-limited, or Commons/the network is having trouble: keep the
+        // file queued and stop this run, coming back after the wait asked for.
+        if ($code === 0 || $code === 429 || $code >= 500) {
+            $retry = $code ? (int) wp_remote_retrieve_header($response, 'retry-after') : 0;
+            $wait  = max(10 * MINUTE_IN_SECONDS, min(HOUR_IN_SECONDS, $retry));
+            break;
+        }
+
+        unset($queue[$name]);
+        $body = wp_remote_retrieve_body($response);
+        $type = strtolower((string) wp_remote_retrieve_header($response, 'content-type'));
+
+        if ($code !== 200 || $body === '' || strlen($body) >= $max
+            || strpos($type, 'image/') !== 0 || strpos($type, 'svg') !== false
+            || !@getimagesizefromstring($body)) {
+            $failed[$name] = time();
+            continue;
+        }
+
+        $file = $cache['dir'] . '/' . $name;
+        $part = $file . '.part';
+        if (file_put_contents($part, $body) !== false && rename($part, $file)) {
+            $saved++;
+        } else {
+            @unlink($part);
+            $failed[$name] = time();
+        }
+        usleep(200000); // a fifth of a second between files: no bursts
+    }
+
+    $now    = time();
+    $failed = array_filter($failed, function ($when) use ($now) {
+        return $when > $now - DAY_IN_SECONDS;
+    });
+    update_option('bnwp_commons_queue', $queue, false);
+    update_option('bnwp_commons_failed', $failed, false);
+    if ($saved) {
+        update_option('bnwp_commons_dirty', 1, false);
+    }
+
+    if ($queue) {
+        if (!wp_next_scheduled('bnwp_commons_fetch')) {
+            wp_schedule_single_event(time() + ($wait ? $wait : MINUTE_IN_SECONDS), 'bnwp_commons_fetch');
+        }
+    } elseif (get_option('bnwp_commons_dirty')) {
+        // Everything is copied: one purge, so cached pages use the copies.
+        delete_option('bnwp_commons_dirty');
+        bnwp_purge_page_cache();
+    }
+    return $saved;
+}
+add_action('bnwp_commons_fetch', 'bnwp_commons_fetch');
+
+/**
+ * Cover images are [caption] shortcodes holding a literal Commons URL, so
+ * the post body is rewritten too — after shortcodes and the English swap.
+ * Only what the page displays (src, srcset) changes; a link to the file on
+ * Commons stays a link to Commons.
+ */
+function bnwp_commons_localise_html($html) {
+    if (is_admin() || !is_string($html) || strpos($html, 'upload.wikimedia.org') === false) {
+        return $html;
+    }
+    return preg_replace_callback(
+        '#(\s(?:src|srcset)=)(["\'])([^"\']*upload\.wikimedia\.org[^"\']*)\2#i',
+        function ($attr) {
+            $value = preg_replace_callback(
+                // Commons names can hold commas; a srcset's separator is a
+                // comma followed by a space.
+                '#https?://upload\.wikimedia\.org/(?:[^\s,"\'<>]|,(?!\s))+#',
+                function ($m) {
+                    $local = bnwp_commons_local(html_entity_decode($m[0], ENT_QUOTES));
+                    return strpos($local, '//upload.wikimedia.org/') === false ? esc_url($local) : $m[0];
+                },
+                $attr[3]
+            );
+            return $attr[1] . $attr[2] . $value . $attr[2];
+        },
+        $html
+    );
+}
+add_filter('the_content', 'bnwp_commons_localise_html', 99);
+
+if (defined('WP_CLI') && WP_CLI) {
+    /**
+     * Copy every queued Commons image now, instead of waiting for wp-cron.
+     * Pages queue their images as they render, so purge LiteSpeed and load
+     * the pages (or wait for visitors) first if the queue is empty.
+     */
+    WP_CLI::add_command('bnwp commons', function () {
+        $saved = bnwp_commons_fetch(0);
+        $left  = count((array) get_option('bnwp_commons_queue', array()));
+        WP_CLI::success(sprintf('Copied %d Commons images; %d still queued.', $saved, $left));
+    });
 }
 
 
@@ -2298,11 +2577,14 @@ function bnwp_enqueue() {
     $js  = $dir . '/assets/js/app.js';
 
     // Bengali-first pairing: Tiro Bangla for display, Anek Bangla for text.
+    // Served from the theme: the Google stylesheet was render-blocking and
+    // cost two extra connections (~0.8 s on a phone) before any text drew.
+    $fonts = $dir . '/assets/css/fonts.css';
     wp_enqueue_style(
         'bnwp-fonts',
-        'https://fonts.googleapis.com/css2?family=Tiro+Bangla:ital@0;1&family=Anek+Bangla:wght@400..700&display=swap',
+        $uri . '/assets/css/fonts.css',
         array(),
-        null
+        file_exists($fonts) ? filemtime($fonts) : BNWP_VERSION
     );
 
     wp_enqueue_style(
@@ -2350,14 +2632,24 @@ function bnwp_colormode_bootstrap() {
 }
 add_action('wp_head', 'bnwp_colormode_bootstrap', 1);
 
-/** Preconnect only to the font host we actually use. */
-function bnwp_resource_hints($hints, $relation) {
-    if ($relation === 'preconnect') {
-        $hints[] = array('href' => 'https://fonts.gstatic.com', 'crossorigin');
+/**
+ * Preload the two font files every page paints with, in the script it is
+ * written in: the Bengali subsets on Bengali pages, the Latin ones on /en/.
+ * The other subsets still load on demand through unicode-range.
+ */
+function bnwp_preload_fonts($resources) {
+    $subset = bnwp_is_en() ? 'latin' : 'bengali';
+    foreach (array('anek-bangla', 'tiro-bangla') as $family) {
+        $resources[] = array(
+            'href'        => get_template_directory_uri() . '/assets/fonts/' . $family . '-' . $subset . '.woff2',
+            'as'          => 'font',
+            'type'        => 'font/woff2',
+            'crossorigin' => 'anonymous',
+        );
     }
-    return $hints;
+    return $resources;
 }
-add_filter('wp_resource_hints', 'bnwp_resource_hints', 10, 2);
+add_filter('wp_preload_resources', 'bnwp_preload_fonts');
 
 /** Trim WordPress head noise we do not need. */
 remove_action('wp_head', 'wp_generator');
@@ -2459,21 +2751,14 @@ function bnwp_og_image() {
 }
 
 function bnwp_seo_head() {
-    $canonical = bnwp_translation_url(bnwp_current_language());
+    $untranslated = is_singular() && bnwp_is_untranslated_post();
+    $canonical    = bnwp_translation_url($untranslated ? 'bn' : bnwp_current_language());
 
-    // hreflang — always ours, Yoast does not know about the /en/ twin.
-    printf(
-        '<link rel="alternate" hreflang="bn" href="%s">' . "\n",
-        esc_url(bnwp_translation_url('bn'))
-    );
-    printf(
-        '<link rel="alternate" hreflang="en" href="%s">' . "\n",
-        esc_url(bnwp_translation_url('en'))
-    );
-    printf(
-        '<link rel="alternate" hreflang="x-default" href="%s">' . "\n",
-        esc_url(bnwp_translation_url('bn'))
-    );
+    // hreflang — always ours, Yoast does not know about the /en/ twin. A post
+    // with no English has no twin, only a second address for the same text.
+    if (!$untranslated) {
+        bnwp_hreflang_links();
+    }
 
     if (bnwp_yoast_active()) {
         return; // Yoast emits description, canonical, OG and Twitter itself.
@@ -2496,6 +2781,21 @@ function bnwp_seo_head() {
     printf('<meta name="twitter:image" content="%s">' . "\n", esc_url(bnwp_og_image()));
 }
 add_action('wp_head', 'bnwp_seo_head', 5);
+
+function bnwp_hreflang_links() {
+    printf(
+        '<link rel="alternate" hreflang="bn" href="%s">' . "\n",
+        esc_url(bnwp_translation_url('bn'))
+    );
+    printf(
+        '<link rel="alternate" hreflang="en" href="%s">' . "\n",
+        esc_url(bnwp_translation_url('en'))
+    );
+    printf(
+        '<link rel="alternate" hreflang="x-default" href="%s">' . "\n",
+        esc_url(bnwp_translation_url('bn'))
+    );
+}
 
 /**
  * Yoast wins over the theme's own tags, but it has no per-page descriptions
@@ -2539,7 +2839,12 @@ add_filter('wpseo_opengraph_image', 'bnwp_yoast_og_image');
  * left alone; Yoast is already right about those.
  */
 function bnwp_yoast_url($url) {
-    return bnwp_is_en() ? bnwp_translation_url('en') : $url;
+    if (!bnwp_is_en()) {
+        return $url;
+    }
+    // ...except an untranslated post, whose /en/ address only repeats the
+    // Bengali page and so names that page as the one to index.
+    return bnwp_translation_url(is_singular() && bnwp_is_untranslated_post() ? 'bn' : 'en');
 }
 add_filter('wpseo_canonical', 'bnwp_yoast_url');
 add_filter('wpseo_opengraph_url', 'bnwp_yoast_url');
@@ -2631,6 +2936,9 @@ function bnwp_en_sitemap_entries() {
         'order'          => 'DESC',
     ));
     foreach ($q->posts as $post) {
+        if (bnwp_is_untranslated_post($post->ID)) {
+            continue; // its /en/ address canonicalises to the Bengali page
+        }
         $urls[get_permalink($post)] = mysql2date(DATE_W3C, $post->post_modified_gmt, false);
     }
 
@@ -2727,7 +3035,12 @@ function bnwp_schema() {
 
     // sameAs tells search engines which accounts are genuinely ours, which is
     // the main entity-resolution signal an organisation can give.
-    $same_as = array('https://meta.wikimedia.org/wiki/Bangla_WikiConnect');
+    // Meta-Wiki and Wikidata first: they are what tie this site to the
+    // organisation in knowledge graphs and AI answers.
+    $same_as = array(
+        'https://meta.wikimedia.org/wiki/Bangla_WikiConnect',
+        'https://www.wikidata.org/wiki/Q132858362',
+    );
     foreach (bnwp_socials() as $channel) {
         if (!empty($channel['url'])) {
             $same_as[] = $channel['url'];
@@ -2735,28 +3048,36 @@ function bnwp_schema() {
     }
 
     $graph[] = array(
-        '@type'  => 'Organization',
-        '@id'    => home_url('/#organization'),
-        'name'   => bnwp_site_name(),
-        'url'    => home_url('/'),
-        'logo'   => get_template_directory_uri() . '/assets/uploads/Bangla_WikiConnect_LOGO.png',
-        'email'  => 'connect@bnwp.org',
-        'sameAs' => array_values(array_unique($same_as)),
+        '@type'         => 'Organization',
+        '@id'           => home_url('/#organization'),
+        'name'          => bnwp_site_name(),
+        'alternateName' => bnwp_text('Bangla WikiConnect', get_bloginfo('name')),
+        'description'   => bnwp_text(
+            'বাংলা উইকিসংযোগ একটি স্বেচ্ছাসেবী উদ্যোগ, যা প্রতিযোগিতা, সম্পাদনা-অ-থন ও প্রশিক্ষণের মাধ্যমে বাংলা উইকিপিডিয়া ও সহপ্রকল্পের বিষয়বস্তু বাড়ায়।',
+            'Bangla WikiConnect is a volunteer initiative growing Bengali content on Wikipedia and its sister projects through contests, edit-a-thons and training.'
+        ),
+        'url'           => home_url('/'),
+        'logo'          => get_template_directory_uri() . '/assets/uploads/Bangla_WikiConnect_LOGO.png',
+        'email'         => 'connect@bnwp.org',
+        'sameAs'        => array_values(array_unique($same_as)),
     );
 
     if (is_singular('post')) {
         $author = bnwp_persona_by_key(bnwp_get_meta('_bnwp_user'));
+        // An untranslated post's /en/ address is not a page of its own: the
+        // article is the Bengali one, in whatever language its text is in.
+        $post_url = bnwp_is_untranslated_post() ? bnwp_lang_arg(get_permalink(), 'bn') : get_permalink();
         $post_schema = array(
             '@type'            => 'BlogPosting',
-            '@id'              => get_permalink() . '#article',
+            '@id'              => $post_url . '#article',
             'headline'         => wp_strip_all_tags(get_the_title()),
             'datePublished'    => bnwp_iso_date(),
             'dateModified'     => get_the_modified_date('c'),
-            'inLanguage'       => bnwp_html_lang(),
+            'inLanguage'       => bnwp_post_lang(),
             'description'      => bnwp_meta_description(),
             'image'            => bnwp_og_image(),
             'wordCount'        => str_word_count(wp_strip_all_tags(get_the_content())),
-            'mainEntityOfPage' => array('@type' => 'WebPage', '@id' => get_permalink()),
+            'mainEntityOfPage' => array('@type' => 'WebPage', '@id' => $post_url),
             'publisher'        => array('@id' => home_url('/#organization')),
             'isPartOf'         => array('@id' => home_url('/#organization')),
         );
@@ -4195,19 +4516,35 @@ add_action('admin_enqueue_scripts', 'bnwp_admin_assets');
 /**
  * The real WikiConnect mark. Used for the header brand, the footer brand and
  * the rotating hero motif — one image everywhere, no synthetic stand-in.
+ *
+ * The header and footer marks sit in a link beside the site name, which
+ * already says what they are, so their alt stays empty; the hero mark stands
+ * alone and is given one.
  */
-function bnwp_logo_img($size = 40, $class = '', $loading = 'lazy') {
+function bnwp_logo_img($size = 40, $class = '', $loading = 'lazy', $alt = '') {
     // Source mark is 307x297.
     $w = (int) round($size * (307 / 297));
     printf(
-        '<img class="brand__logo %s" src="%s" width="%d" height="%d" alt="" loading="%s" decoding="async"%s>',
+        '<img class="brand__logo %s" src="%s" width="%d" height="%d" alt="%s" loading="%s" decoding="async"%s>',
         esc_attr($class),
         esc_url(get_template_directory_uri() . '/assets/uploads/Bangla_WikiConnect_LOGO.png'),
         $w,
         (int) $size,
+        esc_attr($alt),
         esc_attr($loading),
         $loading === 'eager' ? ' fetchpriority="high"' : ''
     );
+}
+
+/**
+ * Alt text for a logo: "<name> logo" in the reader's language. Pass 0 for
+ * the site's own logo; otherwise it names the post being looped over.
+ * Project cards show the logo above, not inside, the linked title, so it
+ * needs its own words.
+ */
+function bnwp_logo_alt($post_id = null) {
+    $name = $post_id === 0 ? bnwp_site_name() : wp_strip_all_tags(get_the_title($post_id));
+    return sprintf(bnwp_text('%s-এর লোগো', '%s logo'), $name);
 }
 
 
