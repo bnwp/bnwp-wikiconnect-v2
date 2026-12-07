@@ -271,6 +271,42 @@ track will otherwise size to it and drag the page sideways on a phone.
 Every external image carries an `onerror` fallback, because Commons files do
 get deleted. One did, mid-project.
 
+**Commons images are served from local copies** (3.17.0). Hotlinking ~34
+thumbnails per page got rate-limited — Commons answered PageSpeed with 429 —
+so `bnwp_commons_local()` swaps each Commons URL for a copy in
+`uploads/bnwp-commons/` once one exists. Pages never fetch: a missing copy is
+served from Commons as before and queued (option `bnwp_commons_queue`), and
+the `bnwp_commons_fetch` cron job copies ten at a time, backing off on 429 and
+purging LiteSpeed once when the queue empties. After a deploy or a purge, the
+first uncached view of each page fills the queue; `wp bnwp commons` copies it
+at once. Covers in post bodies are rewritten by a `the_content` filter (src and
+srcset only). SVG is never stored. Deleting the folder is safe — copies come
+back as pages are viewed. The `bnwp_commons_cache` filter turns it all off.
+
+### Fonts
+
+Tiro Bangla and Anek Bangla are **served from the theme** (`assets/fonts/`,
+`assets/css/fonts.css`, 3.17.0): the Google stylesheet was render-blocking
+and cost two extra connections, about 0.8 s on a phone. The files are
+Google's own, split into the same bengali / latin / latin-ext subsets with
+the same `unicode-range`s, so a page downloads only what it uses; the two the
+page paints with first are preloaded per language. Both are OFL — the
+licences sit beside the files. To update, request
+`https://fonts.googleapis.com/css2?family=Tiro+Bangla:ital@0;1&family=Anek+Bangla:wght@400..700&display=swap`
+with a current browser's User-Agent (others get TTF) and replace the files
+and ranges.
+
+### Untranslated posts
+
+A post with no English half (`bnwp_has_english()` false) still answers at
+`/en/…`, showing the Bengali. That is one page at two addresses, not a
+translation, so since 3.17.0 it gets **no hreflang**, its /en/ canonical
+points at the Bengali URL, and it is left out of `/en-sitemap.xml`. Adding
+the English title or body makes it a normal pair again; nothing else to do.
+The BlogPosting `inLanguage` follows the text actually shown
+(`bnwp_post_lang()`), since some reports were written in English straight
+into the main body.
+
 ### Three CSS traps specific to this site
 
 - **Bengali needs headroom.** The ই-কার paints well above the font's declared
@@ -386,8 +422,8 @@ those redirects. Check whether it holds other rules before removing it.
 ### Removed, and why
 
 **Elementor** and **Ultimate Addons** — nothing used them; every page, post,
-project and person was checked. **Custom Fonts** — unused; the theme loads Tiro
-Bangla and Anek Bangla from Google itself. **Hello Dolly**, **WordPress
+project and person was checked. **Custom Fonts** — unused; the theme ships
+Tiro Bangla and Anek Bangla itself. **Hello Dolly**, **WordPress
 Importer** — a joke plugin and a finished one-off. **Jetpack** — its entire
 front-end contribution was the `stats.wp.com` pixel, duplicating the Cloudflare
 beacon already loading, and its Photon proxy rewrote zero images because the

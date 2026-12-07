@@ -25,7 +25,7 @@ $stats = bnwp_stats();
         <?php if ($stats) : ?>
         <div class="hero__showcase">
             <div class="hero__mark">
-                <?php bnwp_logo_img(300, 'hero__mark-img', 'eager'); ?>
+                <?php bnwp_logo_img(300, 'hero__mark-img', 'eager', bnwp_logo_alt(0)); ?>
             </div>
 
             <div class="stats">
@@ -98,7 +98,7 @@ if ($projects->have_posts()) : ?>
             <article class="card reveal">
                 <div class="card__top">
                     <?php if ($logo) : ?>
-                        <span class="logo-tile"><?php bnwp_image($logo, array('w' => 128, 'alt' => '', 'fit' => 'contain')); ?></span>
+                        <span class="logo-tile"><?php bnwp_image($logo, array('w' => 128, 'alt' => bnwp_logo_alt(), 'fit' => 'contain')); ?></span>
                     <?php else : ?>
                         <span></span>
                     <?php endif; ?>
