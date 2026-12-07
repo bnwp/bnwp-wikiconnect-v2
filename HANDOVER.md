@@ -13,29 +13,52 @@ is, and where the traps are.
 
 | | |
 |---|---|
-| Theme source | <https://github.com/bnwp/bnwp-wp-theme-v2> — branch `main` |
+| Theme source | <https://github.com/bnwp/bnwp-wikiconnect-v2> — branch `main` (renamed from `bnwp-wp-theme-v2` in December 2026; the old URL redirects) |
 | v1 theme (superseded) | <https://github.com/bnwp/bnwp-wp-theme> |
 | Original static site | <https://github.com/bnwp/bnwp.github.io> — Hugo, source of much migrated content |
-| Production | <https://connect.bnwp.org/> — v2, live, indexed |
+| Production | <https://banglawikiconnect.org/> — v2, live, indexed. `connect.bnwp.org` redirects here (301) since December 2026; the WordPress files still live in `~/connect.bnwp.org` on the host |
 | Local checkout | `D:\bnwp-wikiconnect\bnwp-wp-theme` |
 | Scripts | `D:\bnwp-wikiconnect\build` |
 | Credentials | `D:\bnwp-wikiconnect\.wp-credentials` — a WordPress application password, **never** in git |
 
-There is no staging site any more. Changes go to production, so read the
-deploy note below before uploading.
+There is no staging site any more. Every merge to `main` goes straight to
+production, so read the deploy note below before merging.
 
 ---
 
 ## Deploying
 
-The live theme directory is **`bnwp-wikiconnect-v2`**, and the zip's root
-folder must match that name — otherwise WordPress installs a *second*,
-unrelated theme and the live one is untouched. This has happened once; the
-symptom is "nothing changed" with no error anywhere.
+**Merging to `main` deploys.** WP Pusher (Push-to-Deploy on) receives a GitHub
+`push` webhook and installs `main` over the live theme within seconds. Check
+the result in **WP Pusher → Themes** or in the plugin's log,
+`wp-content/plugins/wppusher/pusherlog` ("Theme … was successfully updated").
 
-Upload through **Appearance → Themes → Add New → Upload Theme**, tick *replace
-current with uploaded*, then purge LiteSpeed (**Toolbox → Purge All**).
-Skipping the purge means an afternoon debugging cached HTML.
+The live theme directory is **`bnwp-wikiconnect-v2`**, and everything that
+installs the theme must produce exactly that folder name — otherwise WordPress
+gets a *second*, unrelated theme. Three traps, all hit in December 2026:
+
+- **The repository name *is* the folder name.** WP Pusher names the folder
+  after the repo (`Repository::getSlug()`), so the repo is called
+  `bnwp-wikiconnect-v2` to match. Rename the repo and the next push installs a
+  new folder *and activates it* — the site then runs without its menus and
+  Customizer settings, which are stored per folder (`theme_mods_<folder>`).
+  If that happens: `wp theme activate bnwp-wikiconnect-v2`, purge, then move
+  the stray folder out of `wp-content/themes`.
+- **WP Pusher's repository field takes `owner/repo`, not a URL.** A full
+  `https://github.com/…` URL gets stored as-is and every deploy fails with
+  "Download failed. Not Found".
+- **The webhook URL needs `?wppusher-hook=1`.** WP Pusher prints it as a bare
+  `?wppusher-hook&token=…`, and the host's firewall answers a parameter with
+  no value with a LiteSpeed 403 page before WordPress sees it. The plugin only
+  checks that the parameter is set, so `=1` is harmless.
+
+Manual fallback, if WP Pusher is ever off: zip the repo with a root folder
+named `bnwp-wikiconnect-v2`, upload through **Appearance → Themes → Add New →
+Upload Theme**, tick *replace current with uploaded*.
+
+Either way, purge LiteSpeed afterwards (**Toolbox → Purge All**, or
+`wp litespeed-purge all`). Skipping the purge means an afternoon debugging
+cached HTML.
 
 Confirm what landed rather than inferring it from the page. The version in
 `style.css` is served over the API:
