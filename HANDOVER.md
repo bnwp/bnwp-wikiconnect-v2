@@ -319,6 +319,24 @@ licences sit beside the files. To update, request
 with a current browser's User-Agent (others get TTF) and replace the files
 and ranges.
 
+### The logo has a dark-mode edition
+
+The mark's wordmark is black and its deep red and blue petals are dark, so on
+the dark ground the wordmark vanished (1.2:1) and the petals fell under 3:1.
+Since 3.17.1 `bnwp_logo_img()` prints a `<picture>` whose dark `<source>` is
+`assets/uploads/Bangla_WikiConnect_LOGO-dark.png`: the same artwork with the
+wordmark in the dark `--ink` (#F2F1EF), the deep red petal at #CF4440 and the
+blue at #2A8CC4 (all ≥ 3.3:1 on `--bg` and `--bg-raised`); the red sun and
+the green petal are unchanged. Every pixel of the source is one of the five
+brand colours with the anti-aliasing in alpha alone, so the file is made by
+mapping each pixel to its nearest brand colour and keeping its alpha — redo
+it that way if the logo ever changes.
+
+The `<source>` follows the OS through its `media` query; once a visitor has
+used the toggle, `bnwpLogoMode()` (defined in the head bootstrap, called by
+`app.js`) points it at their choice, before paint when the choice differs
+from the OS. Schema and Open Graph keep the light edition.
+
 ### Untranslated posts
 
 A post with no English half (`bnwp_has_english()` false) still answers at
