@@ -2618,13 +2618,35 @@ function bnwp_colormode_bootstrap() {
     ?>
     <script>
     (function () {
-        var d = document.documentElement;
+        var d = document.documentElement, s = null, os = 'light';
         d.classList.remove('no-js');
         try {
-            var s = localStorage.getItem('bnwp-theme');
-            d.setAttribute('data-theme', s || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+            os = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+            s = localStorage.getItem('bnwp-theme');
         } catch (e) {
-            d.setAttribute('data-theme', 'light');
+            s = 'light';
+        }
+        d.setAttribute('data-theme', s || os);
+
+        // The logo's dark <source> follows the OS by itself. Once the visitor
+        // has chosen a mode with the toggle, point it at that choice instead
+        // ('all' / 'not all'); null hands it back to the OS.
+        window.bnwpLogoMode = function (mode) {
+            var m = mode === 'dark' ? 'all' : (mode === 'light' ? 'not all' : '(prefers-color-scheme: dark)');
+            var q = document.querySelectorAll('source[data-logo-dark]');
+            for (var i = 0; i < q.length; i++) {
+                if (q[i].getAttribute('media') !== m) q[i].setAttribute('media', m);
+            }
+        };
+        // A choice that differs from the OS has to win before the header
+        // paints, so repoint each logo as the parser inserts it.
+        if (s && s !== os && window.MutationObserver) {
+            var mo = new MutationObserver(function () { window.bnwpLogoMode(s); });
+            mo.observe(d, { childList: true, subtree: true });
+            document.addEventListener('DOMContentLoaded', function () {
+                mo.disconnect();
+                window.bnwpLogoMode(s);
+            });
         }
     })();
     </script>
@@ -4523,11 +4545,22 @@ add_action('admin_enqueue_scripts', 'bnwp_admin_assets');
  */
 function bnwp_logo_img($size = 40, $class = '', $loading = 'lazy', $alt = '') {
     // Source mark is 307x297.
-    $w = (int) round($size * (307 / 297));
+    $w   = (int) round($size * (307 / 297));
+    $dir = get_template_directory_uri() . '/assets/uploads/';
+    // Dark mode gets its own edition of the mark: the black wordmark is
+    // invisible on a dark ground and the deep red and blue petals fall under
+    // 3:1, so those three are recoloured (wordmark to the dark --ink, petals
+    // lifted); the sun and the green petal are untouched. A <picture> rather
+    // than two <img>s, so only one file is fetched and the preload scanner
+    // still finds it. The source follows the OS on its own;
+    // bnwp_colormode_bootstrap() repoints it when the visitor has used the
+    // toggle. The schema and Open Graph logo stay the light edition.
     printf(
-        '<img class="brand__logo %s" src="%s" width="%d" height="%d" alt="%s" loading="%s" decoding="async"%s>',
+        '<picture class="brand__picture"><source srcset="%s" media="(prefers-color-scheme: dark)" data-logo-dark>'
+        . '<img class="brand__logo %s" src="%s" width="%d" height="%d" alt="%s" loading="%s" decoding="async"%s></picture>',
+        esc_url($dir . 'Bangla_WikiConnect_LOGO-dark.png'),
         esc_attr($class),
-        esc_url(get_template_directory_uri() . '/assets/uploads/Bangla_WikiConnect_LOGO.png'),
+        esc_url($dir . 'Bangla_WikiConnect_LOGO.png'),
         $w,
         (int) $size,
         esc_attr($alt),

@@ -12,11 +12,21 @@
   function setTheme(mode) {
     root.setAttribute('data-theme', mode);
     try { localStorage.setItem('bnwp-theme', mode); } catch (e) {}
+    if (window.bnwpLogoMode) window.bnwpLogoMode(mode);
     var btn = document.querySelector('[data-theme-toggle]');
     if (btn) {
       btn.setAttribute('aria-pressed', mode === 'dark' ? 'true' : 'false');
     }
   }
+
+  // a stored choice that matches the OS today must still hold the logo if
+  // the OS flips later, so pin it explicitly (the head script only had to
+  // act before paint when the two differed)
+  (function () {
+    var chosen = null;
+    try { chosen = localStorage.getItem('bnwp-theme'); } catch (e) {}
+    if (chosen && window.bnwpLogoMode) window.bnwpLogoMode(chosen);
+  })();
 
   document.addEventListener('click', function (e) {
     var el = e.target instanceof Element ? e.target : null;

@@ -203,6 +203,10 @@ code, pre, .tabular { font-variant-numeric: tabular-nums; }
 
 /* --- 4. Brand mark ------------------------------------------------------ */
 
+/* The <picture> around the mark (light and dark editions) takes no box of
+   its own, so the <img> lays out and animates exactly as it did alone. */
+.brand__picture { display: contents; }
+
 .brand__logo {
   flex: none;
   transform-origin: 50% 50%;
