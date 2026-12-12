@@ -1904,6 +1904,10 @@ function bnwp_person_users($persona_id) {
     $keys = bnwp_person_keys($persona_id);
     if ($keys) {
         $ids = get_users(array('login__in' => $keys, 'fields' => 'ID'));
+        // Accounts linked to their wiki account, whatever the account is called.
+        $ids = array_merge($ids, get_users(array(
+            'meta_key' => '_mwoauth_username', 'meta_value' => $keys, 'meta_compare' => 'IN', 'fields' => 'ID',
+        )));
     }
     $email = trim((string) get_post_meta($persona_id, '_bnwp_email', true));
     if ($email !== '' && is_email($email)) {
@@ -1917,7 +1921,14 @@ function bnwp_person_users($persona_id) {
 
 /** The team member a WordPress account belongs to, or null. */
 function bnwp_persona_for_user($user) {
-    $persona = bnwp_persona_by_key($user->user_login);
+    // The wiki account linked to it (see "Linking WordPress accounts" below)
+    // names it most surely; then the login, which for a Wikimedia sign-in is
+    // the wiki username; then the email on the profile.
+    $linked  = (string) get_user_meta($user->ID, '_mwoauth_username', true);
+    $persona = $linked !== '' ? bnwp_persona_by_key($linked) : null;
+    if (!$persona) {
+        $persona = bnwp_persona_by_key($user->user_login);
+    }
     if (!$persona && $user->user_email !== '') {
         $match = get_posts(array(
             'post_type'      => 'persona',
@@ -2064,26 +2075,44 @@ function bnwp_withhold_plugin_caps($allcaps, $caps, $args, $user) {
 }
 add_filter('user_has_cap', 'bnwp_withhold_plugin_caps', 10, 4);
 
-/** Menus a writer has no use for: comments on the site, Tools, Yoast. */
+/**
+ * Menus a writer has no use for: comments on the site, Tools, Yoast.
+ *
+ * Yoast gives writers a menu under a different name from the admin one
+ * (Academy, Workouts, Redirects, Upgrade), so every top-level Yoast page is
+ * taken out by its "wpseo" prefix, at the very end of admin_menu so the plugin
+ * has added it first.
+ */
 function bnwp_writer_admin_menu() {
+    global $menu;
     if (bnwp_user_runs_site()) {
         return;
     }
-    foreach (array('edit-comments.php', 'tools.php', 'wpseo_dashboard', 'wpseo_workouts') as $page) {
+    foreach (array('edit-comments.php', 'tools.php') as $page) {
         remove_menu_page($page);
     }
+    foreach ((array) $menu as $item) {
+        if (isset($item[2]) && strpos((string) $item[2], 'wpseo') === 0) {
+            remove_menu_page($item[2]);
+        }
+    }
 }
-add_action('admin_menu', 'bnwp_writer_admin_menu', 999);
+add_action('admin_menu', 'bnwp_writer_admin_menu', PHP_INT_MAX);
 
-function bnwp_writer_admin_bar($bar) {
-    if (bnwp_user_runs_site()) {
+/**
+ * Top-bar links a writer has no use for. Done just before the bar is drawn,
+ * because The Events Calendar adds its link later than admin_bar_menu.
+ */
+function bnwp_writer_admin_bar() {
+    global $wp_admin_bar;
+    if (bnwp_user_runs_site() || !is_object($wp_admin_bar)) {
         return;
     }
     foreach (array('comments', 'wpseo-menu', 'tribe-events') as $node) {
-        $bar->remove_node($node);
+        $wp_admin_bar->remove_node($node);
     }
 }
-add_action('admin_bar_menu', 'bnwp_writer_admin_bar', 999);
+add_action('wp_before_admin_bar_render', 'bnwp_writer_admin_bar', PHP_INT_MAX);
 
 /** Redirect Redirection asks every role for a review; only the people who installed it should be asked. */
 function bnwp_writer_admin_css() {
@@ -2093,6 +2122,181 @@ function bnwp_writer_admin_css() {
     echo '<style>.nri-nice-review-wrapper{display:none!important}</style>';
 }
 add_action('admin_head', 'bnwp_writer_admin_css');
+
+/* -------------------------------------------------------------------------
+ * Linking WordPress accounts to Wikimedia accounts
+ *
+ * The MediaWiki OAuth Client recognises a returning user by the
+ * `_mwoauth_username` meta on their account; failing that, by an account with
+ * the same email as their Wikimedia account; failing that, it creates a new
+ * Contributor. The site's administrators have WordPress accounts under other
+ * emails, so signing in with Wikimedia gave each of them a second, powerless
+ * account. Writing their wiki username into that meta makes the Wikimedia
+ * sign-in land in the account they already have.
+ *
+ * Two ways to set it, both for administrators only (edit_users): a
+ * "Wikimedia account" field on the user's profile screen, and
+ * /bnwp/v1/wikimedia-links over REST. Both refuse a wiki name that another
+ * account already holds — the plugin would pick one of the two at random.
+ * ---------------------------------------------------------------------- */
+
+define('BNWP_MW_META', '_mwoauth_username');
+
+/** The account that holds this wiki username, other than $except, or 0. */
+function bnwp_mw_holder($wiki, $except = 0) {
+    $ids = get_users(array('meta_key' => BNWP_MW_META, 'meta_value' => $wiki, 'fields' => 'ID', 'exclude' => array((int) $except)));
+    return $ids ? (int) $ids[0] : 0;
+}
+
+/** Clean a wiki username as MediaWiki shows it: spaces, not underscores; first letter capital. */
+function bnwp_mw_clean($wiki) {
+    $wiki = trim(preg_replace('/[\s_]+/u', ' ', (string) $wiki));
+    if ($wiki === '') {
+        return '';
+    }
+    $first = function_exists('mb_substr') ? mb_substr($wiki, 0, 1) : substr($wiki, 0, 1);
+    $rest  = function_exists('mb_substr') ? mb_substr($wiki, 1) : substr($wiki, 1);
+    $first = function_exists('mb_strtoupper') ? mb_strtoupper($first) : strtoupper($first);
+    return sanitize_text_field($first . $rest);
+}
+
+function bnwp_mw_profile_field($user) {
+    if (!current_user_can('edit_users')) {
+        return;
+    }
+    $wiki = (string) get_user_meta($user->ID, BNWP_MW_META, true);
+    ?>
+    <h2><?php esc_html_e('Wikimedia account', 'bnwp'); ?></h2>
+    <table class="form-table" role="presentation">
+        <tr>
+            <th><label for="bnwp_mw_username"><?php esc_html_e('Wikimedia username', 'bnwp'); ?></label></th>
+            <td>
+                <input type="text" name="bnwp_mw_username" id="bnwp_mw_username" class="regular-text" value="<?php echo esc_attr($wiki); ?>">
+                <p class="description"><?php esc_html_e('Signing in with this Wikimedia account opens this WordPress account. Leave empty to unlink. One wiki account can be linked to one WordPress account only.', 'bnwp'); ?></p>
+            </td>
+        </tr>
+    </table>
+    <?php
+}
+add_action('show_user_profile', 'bnwp_mw_profile_field');
+add_action('edit_user_profile', 'bnwp_mw_profile_field');
+
+function bnwp_mw_profile_save($user_id) {
+    if (!current_user_can('edit_users') || !isset($_POST['bnwp_mw_username'])) {
+        return;
+    }
+    check_admin_referer('update-user_' . $user_id);
+    $wiki = bnwp_mw_clean(wp_unslash($_POST['bnwp_mw_username']));
+    if ($wiki === '') {
+        delete_user_meta($user_id, BNWP_MW_META);
+        return;
+    }
+    if (bnwp_mw_holder($wiki, $user_id)) {
+        return;   // reported by bnwp_mw_profile_errors(); the old value stays
+    }
+    update_user_meta($user_id, BNWP_MW_META, $wiki);
+}
+add_action('personal_options_update', 'bnwp_mw_profile_save');
+add_action('edit_user_profile_update', 'bnwp_mw_profile_save');
+
+function bnwp_mw_profile_errors($errors, $update, $user) {
+    if (!$update || !current_user_can('edit_users') || !isset($_POST['bnwp_mw_username'])) {
+        return;
+    }
+    $wiki = bnwp_mw_clean(wp_unslash($_POST['bnwp_mw_username']));
+    $holder = $wiki !== '' ? bnwp_mw_holder($wiki, $user->ID) : 0;
+    if ($holder) {
+        $errors->add('bnwp_mw_taken', sprintf(
+            /* translators: 1: wiki username, 2: WordPress login */
+            __('The Wikimedia account %1$s is already linked to %2$s. Unlink it there first.', 'bnwp'),
+            esc_html($wiki),
+            esc_html(get_userdata($holder)->user_login)
+        ));
+    }
+}
+add_action('user_profile_update_errors', 'bnwp_mw_profile_errors', 10, 3);
+
+function bnwp_mw_rest_list() {
+    $out = array();
+    foreach (get_users(array('orderby' => 'ID')) as $user) {
+        $out[] = array(
+            'id'    => $user->ID,
+            'login' => $user->user_login,
+            'roles' => array_values($user->roles),
+            'wiki'  => (string) get_user_meta($user->ID, BNWP_MW_META, true),
+        );
+    }
+    return rest_ensure_response(array('users' => $out));
+}
+
+/**
+ * POST {"links": [{"user": 2, "wiki": "Name", "expect": "as read"}]}.
+ * "wiki": "" unlinks. Every account's "expect" must match what it holds now,
+ * and after the change no wiki name may be held twice; otherwise nothing is
+ * written. Moving a link is one call: unlink the old account and link the new
+ * one together.
+ */
+function bnwp_mw_rest_write(WP_REST_Request $request) {
+    $links = $request->get_param('links');
+    if (!is_array($links) || !$links) {
+        return new WP_Error('bnwp_nothing_to_set', 'Send "links": [{user, wiki, expect}].', array('status' => 400));
+    }
+    $plan = array();
+    foreach ($links as $link) {
+        $id = isset($link['user']) ? (int) $link['user'] : 0;
+        if (!$id || !get_userdata($id) || !array_key_exists('wiki', $link) || !array_key_exists('expect', $link)) {
+            return new WP_Error('bnwp_bad_link', 'Each link needs an existing "user", a "wiki" and an "expect".', array('status' => 400));
+        }
+        $now = (string) get_user_meta($id, BNWP_MW_META, true);
+        if ((string) $link['expect'] !== $now) {
+            return new WP_Error('bnwp_changed_on_site', 'Changed since it was read; nothing was written.',
+                array('status' => 409, 'user' => $id, 'current' => $now));
+        }
+        $plan[$id] = bnwp_mw_clean($link['wiki']);
+    }
+    // The links as they would be afterwards: no wiki name twice.
+    $after = array();
+    foreach (get_users(array('fields' => 'ID')) as $id) {
+        $after[(int) $id] = (string) get_user_meta($id, BNWP_MW_META, true);
+    }
+    foreach ($plan as $id => $wiki) {
+        $after[$id] = $wiki;
+    }
+    $seen = array();
+    foreach ($after as $id => $wiki) {
+        if ($wiki === '') {
+            continue;
+        }
+        if (isset($seen[$wiki])) {
+            return new WP_Error('bnwp_link_twice', sprintf('"%s" would be linked to users %d and %d; nothing was written.', $wiki, $seen[$wiki], $id), array('status' => 409));
+        }
+        $seen[$wiki] = $id;
+    }
+    foreach ($plan as $id => $wiki) {
+        if ($wiki === '') {
+            delete_user_meta($id, BNWP_MW_META);
+        } else {
+            update_user_meta($id, BNWP_MW_META, $wiki);
+        }
+    }
+    return bnwp_mw_rest_list();
+}
+
+function bnwp_mw_rest_routes() {
+    register_rest_route('bnwp/v1', '/wikimedia-links', array(
+        array(
+            'methods'             => WP_REST_Server::READABLE,
+            'callback'            => 'bnwp_mw_rest_list',
+            'permission_callback' => function () { return current_user_can('edit_users'); },
+        ),
+        array(
+            'methods'             => WP_REST_Server::EDITABLE,
+            'callback'            => 'bnwp_mw_rest_write',
+            'permission_callback' => function () { return current_user_can('edit_users'); },
+        ),
+    ));
+}
+add_action('rest_api_init', 'bnwp_mw_rest_routes');
 
 /**
  * Posts written about a project, newest first. The links live on the posts

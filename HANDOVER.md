@@ -114,7 +114,24 @@ site's structure. Three things in the theme keep it that way (3.18.0):
   role would not stay done: the plugin grants them to contributors again when
   it updates.
 - **Writers do not see Comments, Tools or Yoast**, nor Redirect Redirection's
-  review banner, which it shows to every role.
+  review banner, which it shows to every role. Yoast's writer menu has other
+  page names than the admin one, so every top-level page starting `wpseo` is
+  removed, at the very end of `admin_menu`; the Events top-bar link is removed
+  on `wp_before_admin_bar_render`, because the plugin adds it late.
+
+**Signing in with Wikimedia opens your existing account** once the account is
+linked (3.19.0). The plugin ([`mw-oauth-client`](https://github.com/wikimedia/diff-blog/tree/HEAD/plugins/mw-oauth-client),
+from the Diff blog) looks a returning user up by the `_mwoauth_username`
+meta; failing that, an account with the *same email* as the Wikimedia account
+(it claims an unlinked one); failing that, it creates a Contributor. The
+administrators' accounts use `@bnwp.org` addresses their Wikimedia accounts do
+not, so each Wikimedia sign-in made a second account. Link them by writing
+the wiki username into that meta: the **Wikimedia account** field on a user's
+profile (administrators only), or `GET`/`POST /bnwp/v1/wikimedia-links`
+(`{"links": [{"user": id, "wiki": "Name", "expect": "as read"}]}`; `""`
+unlinks; refused with 409 if anything changed since it was read, or if a wiki
+name would end up on two accounts). Note that the plugin overwrites the
+account's email with the Wikimedia account's email at every sign-in.
 
 **PublishPress Authors and the byline.** The plugin's own author box is off
 (`pp_multiple_authors_filter_should_display_author_box`): it printed an
