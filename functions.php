@@ -1834,28 +1834,265 @@ function bnwp_id_list($value) {
 }
 
 /**
- * Posts written by a team member: every published post whose Author wiki
- * username is theirs. The profile slug counts too, because
- * bnwp_persona_by_key() resolves an author either way and the two should
- * agree on who wrote what.
+ * Posts written by a team member, newest first.
+ *
+ * A post's Author wiki username decides when it is filled in. When it is
+ * empty, the post's PublishPress authors (or its WordPress author) count
+ * instead — see bnwp_post_credits() — so a post written by somebody who
+ * signed in with their Wikimedia account lands on their profile without
+ * anyone typing their name in.
  */
 function bnwp_person_posts($post_id = null) {
     $post_id = $post_id ? $post_id : get_the_ID();
-    $keys = array_values(array_unique(array_filter(array(
-        trim((string) get_post_meta($post_id, '_bnwp_username', true)),
-        get_post_field('post_name', $post_id),
+    $keys = bnwp_person_keys($post_id);
+    $found = array();
+
+    if ($keys) {
+        foreach (get_posts(array(
+            'post_type'      => 'post',
+            'post_status'    => 'publish',
+            'posts_per_page' => -1,
+            'no_found_rows'  => true,
+            'meta_query'     => array(array('key' => '_bnwp_user', 'value' => $keys, 'compare' => 'IN')),
+        )) as $post) {
+            $found[$post->ID] = $post;
+        }
+    }
+
+    $users = bnwp_person_users($post_id);
+    if ($users) {
+        $queries = array(array('author__in' => $users));
+        $terms = bnwp_ppa_author_terms($users);
+        if ($terms) {
+            $queries[] = array('tax_query' => array(array('taxonomy' => 'author', 'field' => 'term_id', 'terms' => $terms)));
+        }
+        foreach ($queries as $query) {
+            foreach (get_posts($query + array(
+                'post_type'      => 'post',
+                'post_status'    => 'publish',
+                'posts_per_page' => -1,
+                'no_found_rows'  => true,
+            )) as $post) {
+                // A filled-in wiki username credits somebody else.
+                if (trim((string) get_post_meta($post->ID, '_bnwp_user', true)) === '') {
+                    $found[$post->ID] = $post;
+                }
+            }
+        }
+    }
+
+    $found = array_values($found);
+    usort($found, function ($a, $b) { return strcmp($b->post_date_gmt, $a->post_date_gmt); });
+    return $found;
+}
+
+/** The names a team member goes by: their wiki username and their profile slug. */
+function bnwp_person_keys($persona_id) {
+    return array_values(array_unique(array_filter(array(
+        trim((string) get_post_meta($persona_id, '_bnwp_username', true)),
+        get_post_field('post_name', $persona_id),
     ))));
-    if (!$keys) {
+}
+
+/**
+ * The WordPress accounts that are this team member: one whose login is their
+ * wiki username or slug (a Wikimedia sign-in is named after the wiki account),
+ * or one with the email on their profile (the admin accounts, named otherwise).
+ */
+function bnwp_person_users($persona_id) {
+    $ids = array();
+    $keys = bnwp_person_keys($persona_id);
+    if ($keys) {
+        $ids = get_users(array('login__in' => $keys, 'fields' => 'ID'));
+    }
+    $email = trim((string) get_post_meta($persona_id, '_bnwp_email', true));
+    if ($email !== '' && is_email($email)) {
+        $user = get_user_by('email', $email);
+        if ($user) {
+            $ids[] = $user->ID;
+        }
+    }
+    return array_values(array_unique(array_map('intval', $ids)));
+}
+
+/** The team member a WordPress account belongs to, or null. */
+function bnwp_persona_for_user($user) {
+    $persona = bnwp_persona_by_key($user->user_login);
+    if (!$persona && $user->user_email !== '') {
+        $match = get_posts(array(
+            'post_type'      => 'persona',
+            'post_status'    => 'publish',
+            'posts_per_page' => 1,
+            'no_found_rows'  => true,
+            'meta_query'     => array(array('key' => '_bnwp_email', 'value' => $user->user_email)),
+        ));
+        $persona = $match ? $match[0] : null;
+    }
+    return ($persona && get_post_status($persona) === 'publish') ? $persona : null;
+}
+
+/** PublishPress Authors' author terms for these users, if the plugin is active. */
+function bnwp_ppa_author_terms($user_ids) {
+    if (!$user_ids || !taxonomy_exists('author')) {
         return array();
     }
-    return get_posts(array(
-        'post_type'      => 'post',
-        'post_status'    => 'publish',
-        'posts_per_page' => -1,
-        'no_found_rows'  => true,
-        'meta_query'     => array(array('key' => '_bnwp_user', 'value' => $keys, 'compare' => 'IN')),
+    $terms = get_terms(array(
+        'taxonomy'   => 'author',
+        'hide_empty' => false,
+        'fields'     => 'ids',
+        'meta_query' => array(array('key' => 'user_id', 'value' => $user_ids, 'compare' => 'IN')),
     ));
+    return is_wp_error($terms) ? array() : $terms;
 }
+
+/** The WordPress accounts that wrote a post: PublishPress Authors' list, or the post author. */
+function bnwp_post_author_users($post_id) {
+    $users = array();
+    if (function_exists('get_post_authors')) {
+        foreach ((array) get_post_authors($post_id) as $author) {
+            if ($author instanceof WP_User) {
+                $users[] = $author;
+            } elseif (is_object($author) && method_exists($author, 'get_user_object')
+                && !(method_exists($author, 'is_guest') && $author->is_guest())) {
+                $user = $author->get_user_object();
+                if ($user instanceof WP_User) {
+                    $users[] = $user;
+                }
+            }
+        }
+    }
+    if (!$users) {
+        $user = get_userdata((int) get_post_field('post_author', $post_id));
+        if ($user) {
+            $users[] = $user;
+        }
+    }
+    return $users;
+}
+
+/**
+ * Who a post is credited to: a list of ['label', 'url', 'person'].
+ *
+ * The Author wiki username wins when it is filled in, as it always has.
+ * Otherwise each of the post's authors is credited when the site can say who
+ * they are: a team member links to their profile; somebody who signed in with
+ * their Wikimedia account (a Contributor, named after that account) links to
+ * their Meta user page. An admin account that matches no profile is not
+ * credited — its login is not a wiki username, and guessing one would link
+ * to a stranger.
+ */
+function bnwp_post_credits($post_id = null) {
+    $post_id = $post_id ? $post_id : get_the_ID();
+    $credit = function ($person, $wiki) {
+        if ($person) {
+            $name = trim((string) get_post_meta($person->ID, '_bnwp_username', true));
+            return array(
+                'label'  => '@' . ($name !== '' ? $name : $wiki),
+                'url'    => bnwp_person_url($person->ID),
+                'person' => $person,
+            );
+        }
+        return array(
+            'label'  => '@' . $wiki,
+            'url'    => 'https://meta.wikimedia.org/wiki/User:' . rawurlencode(str_replace(' ', '_', $wiki)),
+            'person' => null,
+        );
+    };
+
+    $wiki = trim((string) get_post_meta($post_id, '_bnwp_user', true));
+    if ($wiki !== '') {
+        $person = bnwp_persona_by_key($wiki);
+        return array($credit(($person && get_post_status($person) === 'publish') ? $person : null, $wiki));
+    }
+
+    $credits = array();
+    foreach (bnwp_post_author_users($post_id) as $user) {
+        $person = bnwp_persona_for_user($user);
+        if ($person) {
+            $credits[$person->ID] = $credit($person, $user->display_name);
+        } elseif (!user_can($user, 'edit_others_pages')) {
+            // A Wikimedia sign-in: display_name is the wiki username as the
+            // wiki spells it, which the login may not be (non-ASCII names).
+            $credits['u' . $user->ID] = $credit(null, $user->display_name !== '' ? $user->display_name : $user->user_login);
+        }
+    }
+    return array_values($credits);
+}
+
+/*
+ * PublishPress Authors appends its own "Author" box to every post: an English
+ * heading on Bengali pages, a Gravatar fetched from a third party (which the
+ * comments deliberately avoid), and a link to an author archive the theme does
+ * not design. The theme's byline already credits the same people through
+ * bnwp_post_credits(), so the box is turned off; the plugin's editor box,
+ * which is where authors are chosen, is untouched.
+ */
+add_filter('pp_multiple_authors_filter_should_display_author_box', '__return_false');
+
+/* -------------------------------------------------------------------------
+ * The writer's admin
+ *
+ * Anybody with a Wikimedia account can sign in (MediaWiki OAuth Client) and
+ * gets the Contributor role. They should have what a writer on Diff has —
+ * Dashboard, Posts, Media, the Planner and their Profile — and nothing of
+ * the site's structure. Projects and team members are closed by their own
+ * capabilities (bnwp_grant_type_caps()); this covers what plugins open to
+ * every role that can write a post.
+ * ---------------------------------------------------------------------- */
+
+/** True for administrators and editors: the people who run the site. */
+function bnwp_user_runs_site($user_id = 0) {
+    return $user_id ? user_can($user_id, 'edit_others_pages') : current_user_can('edit_others_pages');
+}
+
+/*
+ * The Events Calendar grants its event, venue and organiser capabilities to
+ * contributors and re-grants them when it updates, so editing the role would
+ * not stay done. They are withheld here instead, at the moment of asking,
+ * from everybody who does not run the site.
+ */
+function bnwp_withhold_plugin_caps($allcaps, $caps, $args, $user) {
+    if (!empty($allcaps['edit_others_pages'])) {
+        return $allcaps;
+    }
+    foreach (array_keys($allcaps) as $cap) {
+        if (preg_match('/_tribe_(events|venues|organizers)$/', $cap)) {
+            $allcaps[$cap] = false;
+        }
+    }
+    return $allcaps;
+}
+add_filter('user_has_cap', 'bnwp_withhold_plugin_caps', 10, 4);
+
+/** Menus a writer has no use for: comments on the site, Tools, Yoast. */
+function bnwp_writer_admin_menu() {
+    if (bnwp_user_runs_site()) {
+        return;
+    }
+    foreach (array('edit-comments.php', 'tools.php', 'wpseo_dashboard', 'wpseo_workouts') as $page) {
+        remove_menu_page($page);
+    }
+}
+add_action('admin_menu', 'bnwp_writer_admin_menu', 999);
+
+function bnwp_writer_admin_bar($bar) {
+    if (bnwp_user_runs_site()) {
+        return;
+    }
+    foreach (array('comments', 'wpseo-menu', 'tribe-events') as $node) {
+        $bar->remove_node($node);
+    }
+}
+add_action('admin_bar_menu', 'bnwp_writer_admin_bar', 999);
+
+/** Redirect Redirection asks every role for a review; only the people who installed it should be asked. */
+function bnwp_writer_admin_css() {
+    if (bnwp_user_runs_site()) {
+        return;
+    }
+    echo '<style>.nri-nice-review-wrapper{display:none!important}</style>';
+}
+add_action('admin_head', 'bnwp_writer_admin_css');
 
 /**
  * Posts written about a project, newest first. The links live on the posts
@@ -2396,6 +2633,15 @@ function bnwp_term_description($term) {
     return (string) $term->description;
 }
 
+/**
+ * Who may write a theme meta field over REST: whoever may edit that very
+ * post. It used to be anyone with edit_posts, which let the check pass for a
+ * Contributor on a project or team member they could not otherwise touch.
+ */
+function bnwp_meta_auth($allowed, $meta_key, $post_id) {
+    return current_user_can('edit_post', (int) $post_id);
+}
+
 function bnwp_register_content_types() {
     register_post_type('project', array(
         'labels' => array(
@@ -2410,6 +2656,9 @@ function bnwp_register_content_types() {
         'menu_icon'    => 'dashicons-portfolio',
         'supports'     => array('title', 'editor', 'excerpt', 'thumbnail', 'custom-fields', 'revisions'),
         'show_in_rest' => true,
+        // Its own capabilities, not the post ones: see bnwp_grant_type_caps().
+        'capability_type' => array('bnwp_project', 'bnwp_projects'),
+        'map_meta_cap'    => true,
     ));
 
     register_post_type('persona', array(
@@ -2427,6 +2676,8 @@ function bnwp_register_content_types() {
         // listings sort on — see bnwp_order_people().
         'supports'     => array('title', 'editor', 'excerpt', 'thumbnail', 'custom-fields', 'revisions', 'page-attributes'),
         'show_in_rest' => true,
+        'capability_type' => array('bnwp_persona', 'bnwp_personas'),
+        'map_meta_cap'    => true,
     ));
 
     register_taxonomy('team', array('persona'), array(
@@ -2438,6 +2689,14 @@ function bnwp_register_content_types() {
         'hierarchical' => false,
         'rewrite'      => array('slug' => 'teams', 'with_front' => false),
         'show_in_rest' => true,
+        // Putting somebody in a team is part of editing their record, so it
+        // goes with that permission rather than with edit_posts.
+        'capabilities' => array(
+            'manage_terms' => 'manage_categories',
+            'edit_terms'   => 'manage_categories',
+            'delete_terms' => 'manage_categories',
+            'assign_terms' => 'edit_bnwp_personas',
+        ),
     ));
 
     register_term_meta('team', '_bnwp_order', array(
@@ -2478,7 +2737,7 @@ function bnwp_register_content_types() {
             'show_in_rest'      => true,
             'sanitize_callback' => $bnwp_yoast_key === '_yoast_wpseo_opengraph-image'
                 ? 'esc_url_raw' : 'sanitize_text_field',
-            'auth_callback'     => function () { return current_user_can('edit_posts'); },
+            'auth_callback'     => 'bnwp_meta_auth',
         ));
     }
     unset($bnwp_yoast_key);
@@ -2489,11 +2748,67 @@ function bnwp_register_content_types() {
             'single'            => true,
             'show_in_rest'      => true,
             'sanitize_callback' => bnwp_meta_sanitizer($key),
-            'auth_callback'     => function () { return current_user_can('edit_posts'); },
+            'auth_callback'     => 'bnwp_meta_auth',
         ));
     }
 }
 add_action('init', 'bnwp_register_content_types');
+
+/*
+ * Who may edit projects and team members.
+ *
+ * Both types used to borrow the post capabilities, so anybody who could write
+ * a post could also draft projects and team members — and since the site
+ * started letting anyone with a Wikimedia account sign in as a Contributor
+ * (the MediaWiki OAuth plugin, as on Diff), that was everybody. Each type now
+ * has capabilities of its own, held by administrators and editors only, so a
+ * Contributor keeps exactly what a Diff writer has: posts, media, the
+ * Planner and their profile.
+ *
+ * Roles live in the database, so the capabilities are written once, and
+ * again whenever this list changes (bump BNWP_TYPE_CAPS_VERSION). Taking one
+ * away from a role here, or adding it to another role in PublishPress
+ * Capabilities, is left alone: only a missing grant to these two roles is
+ * filled in.
+ */
+define('BNWP_TYPE_CAPS_VERSION', '1');
+
+function bnwp_type_caps_roles() {
+    return array('administrator', 'editor');
+}
+
+function bnwp_grant_type_caps() {
+    if (get_option('bnwp_type_caps_version') === BNWP_TYPE_CAPS_VERSION) {
+        return;
+    }
+    $caps = array();
+    foreach (array('project', 'persona') as $type) {
+        $object = get_post_type_object($type);
+        if (!$object) {
+            return;   // not registered yet; try again on the next request
+        }
+        foreach ((array) $object->cap as $meta => $cap) {
+            // edit_post, read_post and delete_post are meta capabilities that
+            // map onto these; "read" every role already has.
+            if (!in_array($meta, array('edit_post', 'read_post', 'delete_post'), true) && $cap !== 'read') {
+                $caps[$cap] = true;
+            }
+        }
+    }
+    foreach (bnwp_type_caps_roles() as $name) {
+        $role = get_role($name);
+        if (!$role) {
+            continue;
+        }
+        foreach (array_keys($caps) as $cap) {
+            if (!$role->has_cap($cap)) {
+                $role->add_cap($cap);
+            }
+        }
+    }
+    update_option('bnwp_type_caps_version', BNWP_TYPE_CAPS_VERSION, false);
+}
+add_action('init', 'bnwp_grant_type_caps', 20);
 
 function bnwp_flush_rewrites() {
     bnwp_register_content_types();
@@ -3085,7 +3400,8 @@ function bnwp_schema() {
     );
 
     if (is_singular('post')) {
-        $author = bnwp_persona_by_key(bnwp_get_meta('_bnwp_user'));
+        $credits = bnwp_post_credits();
+        $author  = ($credits && $credits[0]['person']) ? $credits[0]['person'] : null;
         // An untranslated post's /en/ address is not a page of its own: the
         // article is the Bengali one, in whatever language its text is in.
         $post_url = bnwp_is_untranslated_post() ? bnwp_lang_arg(get_permalink(), 'bn') : get_permalink();

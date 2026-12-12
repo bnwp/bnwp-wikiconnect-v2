@@ -90,6 +90,47 @@ returns 200 has not necessarily stored what you sent.
 
 ---
 
+## Who can do what
+
+Since December 2026 anyone with a Wikimedia account can sign in, with the
+plugins Diff uses: **MediaWiki OAuth Client** (plus the non-ASCII username
+helper) signs them in as a **Contributor**, **PublishPress Capabilities**
+edits roles, **PublishPress Planner** is the Planner, **PublishPress Authors**
+holds a post's authors. A Contributor should have what a Diff writer has —
+Dashboard, Posts, Media, the Planner and their Profile — and nothing of the
+site's structure. Three things in the theme keep it that way (3.18.0):
+
+- **Projects and team members have capabilities of their own**
+  (`capability_type` `bnwp_project` / `bnwp_persona`, `map_meta_cap`). They used
+  to borrow the post ones, so every Contributor could draft projects and team
+  members. `bnwp_grant_type_caps()` gives the new capabilities to
+  administrators and editors once, recorded in the `bnwp_type_caps_version`
+  option; bump `BNWP_TYPE_CAPS_VERSION` if the list changes. Assigning a team
+  needs `edit_bnwp_personas`; editing the teams themselves `manage_categories`.
+  Theme meta over REST is allowed only to whoever may edit that very post
+  (`bnwp_meta_auth()`).
+- **The Events Calendar's capabilities are withheld at the moment of asking**
+  (`user_has_cap`) from everybody but administrators and editors. Editing the
+  role would not stay done: the plugin grants them to contributors again when
+  it updates.
+- **Writers do not see Comments, Tools or Yoast**, nor Redirect Redirection's
+  review banner, which it shows to every role.
+
+**PublishPress Authors and the byline.** The plugin's own author box is off
+(`pp_multiple_authors_filter_should_display_author_box`): it printed an
+English heading on Bengali pages, fetched Gravatars, and linked to an author
+archive the theme does not design. `bnwp_post_credits()` decides the byline:
+the post's *Author wiki username* when it is filled in; otherwise each of its
+PublishPress authors — a team member (matched by login = wiki username or
+slug, or by the email on their profile) links to their profile, a Wikimedia
+sign-in to their Meta user page (its `display_name` is the wiki username as
+the wiki spells it), and an admin account matching no profile is not credited
+at all, because its login is not a wiki username. Profiles list a person's
+posts by the same rule, so a Wikimedia writer's posts reach their profile
+without anybody typing a name in.
+
+---
+
 ## Writing content over the REST API
 
 **The Customiser boxes have their own endpoint**, because WordPress keeps

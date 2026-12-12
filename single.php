@@ -7,18 +7,9 @@ if (!defined('ABSPATH')) { exit; }
 get_header();
 
 while (have_posts()) : the_post();
-    $author_wiki = bnwp_get_meta('_bnwp_user');
-
-    // The author links to their profile on this site when the wiki username
-    // belongs to a team member, and to their Meta user page otherwise. A
-    // draft profile would 404, so only a published one counts.
-    $author_url = '';
-    if ($author_wiki) {
-        $author_person = bnwp_persona_by_key($author_wiki);
-        $author_url = ($author_person && get_post_status($author_person) === 'publish')
-            ? bnwp_person_url($author_person->ID)
-            : 'https://meta.wikimedia.org/wiki/User:' . rawurlencode($author_wiki);
-    }
+    // Who wrote it: the Author wiki username, or else the post's authors,
+    // each linked to their profile here or their Meta user page.
+    $credits = bnwp_post_credits();
 ?>
 
 <article>
@@ -36,10 +27,12 @@ while (have_posts()) : the_post();
                 <time datetime="<?php echo esc_attr(bnwp_iso_date()); ?>"><?php echo esc_html(bnwp_post_date()); ?></time>
                 <span aria-hidden="true">·</span>
                 <span><?php echo esc_html(bnwp_reading_time()); ?></span>
-                <?php if ($author_wiki) : ?>
+                <?php if ($credits) : ?>
                     <span aria-hidden="true">·</span>
                     <span><?php echo esc_html(bnwp_text('লেখক', 'By')); ?>
-                        <a href="<?php echo esc_url($author_url); ?>">@<?php echo esc_html($author_wiki); ?></a>
+                        <?php foreach ($credits as $i => $credit) :
+                            echo $i ? esc_html(bnwp_text(', ', ', ')) : ''; ?><a href="<?php echo esc_url($credit['url']); ?>"><?php echo esc_html($credit['label']); ?></a><?php
+                        endforeach; ?>
                     </span>
                 <?php endif; ?>
                 <?php $cats = get_the_category_list(', '); if ($cats) : ?>
