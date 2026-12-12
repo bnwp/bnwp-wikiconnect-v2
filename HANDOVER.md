@@ -119,6 +119,13 @@ site's structure. Three things in the theme keep it that way (3.18.0):
   removed, at the very end of `admin_menu`; the Events top-bar link is removed
   on `wp_before_admin_bar_render`, because the plugin adds it late.
 
+**Polylang is not used here, and was removed in December 2026.** It came in
+with the Diff plugins, but Diff publishes a separate post per language and
+this site keeps both languages in one record (the `/en/` layer above). It
+filed all 13 Bengali posts as English, and its "+" made copies the theme
+never shows. Deactivating and deleting it changed nothing on the public
+pages (checked page by page, menus included). Do not reinstall it.
+
 **Signing in with Wikimedia opens your existing account** once the account is
 linked (3.19.0). The plugin ([`mw-oauth-client`](https://github.com/wikimedia/diff-blog/tree/HEAD/plugins/mw-oauth-client),
 from the Diff blog) looks a returning user up by the `_mwoauth_username`
