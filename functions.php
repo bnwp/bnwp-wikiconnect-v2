@@ -2142,6 +2142,29 @@ add_action('admin_head', 'bnwp_writer_admin_css');
 
 define('BNWP_MW_META', '_mwoauth_username');
 
+/**
+ * Keep the people who run the site on their @bnwp.org addresses.
+ *
+ * At every sign-in the plugin copies the Wikimedia account's email onto the
+ * WordPress account (OAuthProvider::updateResourceOwner(), through
+ * wp_update_user()), which would move each administrator onto a personal
+ * address. While that sign-in is running — the plugin's login action
+ * `mw-oauth-client_callback` — an administrator's or editor's email is put
+ * back as it was. Contributors' emails still follow their Wikimedia account,
+ * and an administrator can still change their own email on their profile.
+ */
+function bnwp_keep_admin_email_on_wikimedia_sign_in($data, $update, $user_id) {
+    if (!$update || !$user_id || !doing_action('login_form_mw-oauth-client_callback')) {
+        return $data;
+    }
+    $user = get_userdata($user_id);
+    if ($user && user_can($user, 'edit_others_pages') && isset($data['user_email'])) {
+        $data['user_email'] = $user->user_email;
+    }
+    return $data;
+}
+add_filter('wp_pre_insert_user_data', 'bnwp_keep_admin_email_on_wikimedia_sign_in', 10, 3);
+
 /** The account that holds this wiki username, other than $except, or 0. */
 function bnwp_mw_holder($wiki, $except = 0) {
     $ids = get_users(array('meta_key' => BNWP_MW_META, 'meta_value' => $wiki, 'fields' => 'ID', 'exclude' => array((int) $except)));

@@ -130,8 +130,14 @@ the wiki username into that meta: the **Wikimedia account** field on a user's
 profile (administrators only), or `GET`/`POST /bnwp/v1/wikimedia-links`
 (`{"links": [{"user": id, "wiki": "Name", "expect": "as read"}]}`; `""`
 unlinks; refused with 409 if anything changed since it was read, or if a wiki
-name would end up on two accounts). Note that the plugin overwrites the
-account's email with the Wikimedia account's email at every sign-in.
+name would end up on two accounts). The plugin copies the Wikimedia account's
+email onto the WordPress account at every sign-in; for administrators and
+editors the theme puts the old one back while that sign-in runs
+(`bnwp_keep_admin_email_on_wikimedia_sign_in()`, keyed to the plugin's
+`login_form_mw-oauth-client_callback`), so they stay on `@bnwp.org`.
+Wiki usernames can be in Bengali script and change: Fuad's account was
+renamed from *Md. Muqtadir Fuad* to *মুকতাদির* in June 2026 — check
+`meta=globaluserinfo` before linking.
 
 **PublishPress Authors and the byline.** The plugin's own author box is off
 (`pp_multiple_authors_filter_should_display_author_box`): it printed an
